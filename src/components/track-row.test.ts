@@ -158,7 +158,7 @@ const gzippedPage = (rowHtml: string): number =>
   gzipSync(Buffer.from(rowHtml.repeat(GZIP_ROWS))).length
 
 describe('TrackRow — the per-row budget', () => {
-  it('stays at or under 4,226 bytes with realistic strings (was 2,742)', async () => {
+  it('stays at or under 4,241 bytes with realistic strings (was 2,742)', async () => {
     // Re-baselined by the icon sweep: five controls that were text
     // characters (+Q, ⋮, ♥, ↓, +) are inline SVG from icons.ts now,
     // because iOS emoji-renders several of them and a font is not
@@ -172,8 +172,14 @@ describe('TrackRow — the per-row budget', () => {
     // not move), because it is the same attribute name a hundred times over.
     // MEASURED ON main + rohan/queue-dedupe: a merge with another branch that
     // also touches this row must RE-MEASURE, not add the deltas.
+    //
+    // +15 AT FORMATS.DELETE: ` data-track-row`. It is the attribute the ⋮
+    // is scoped by, split out of `data-play-row` because "tap me to play"
+    // and "read me for the sheet" stopped being one idea the moment
+    // /track/[id]'s Formats rows wanted the menu without the tap. RE-MEASURED
+    // on this branch, not added to the previous number: 4,241 exactly.
     const html = await render(TrackRow, { track })
-    expect(Buffer.byteLength(html)).toBeLessThanOrEqual(4_226)
+    expect(Buffer.byteLength(html)).toBeLessThanOrEqual(4_241)
   })
 
   it('costs at most 4.1 KB gzipped across a hundred-row page', async () => {
@@ -296,7 +302,7 @@ describe('TrackRow — the per-row budget', () => {
 })
 
 describe('FeedRow — the same contract, the same dedup', () => {
-  it('stays at or under 3,326 bytes (was 2,259)', async () => {
+  it('stays at or under 3,341 bytes (was 2,259)', async () => {
     // Re-baselined by the sheet unification. The feed row now carries the
     // SAME controls the pool row does — `form.likeform` and
     // `details.cratepick` — because site.ts builds the ⋮ sheet by reading
@@ -306,13 +312,19 @@ describe('FeedRow — the same contract, the same dedup', () => {
     // now displayed a like count it would not let you cast.
     // +57 at QUEUE.dedupe, same attribute and same argument as TrackRow's
     // budget above; the gzipped number below did not move.
+    // +15 at FORMATS.DELETE: ` data-track-row`, see TrackRow's budget for
+    // the argument. RE-MEASURED, not added: 3,341 exactly.
     const html = await render(FeedRow, { track })
-    expect(Buffer.byteLength(html)).toBeLessThanOrEqual(3_326)
+    expect(Buffer.byteLength(html)).toBeLessThanOrEqual(3_341)
   })
 
   it('costs at most 3.1 KB gzipped across a hundred-row feed', async () => {
+    // 3,100 -> 3,101 at FORMATS.DELETE. ONE BYTE across a hundred rows,
+    // which is the whole argument for weighing a design decision against
+    // this number rather than the raw one above: the same attribute name a
+    // hundred times over is a back-reference, not a hundred copies.
     const html = await render(FeedRow, { track })
-    expect(gzippedPage(html)).toBeLessThanOrEqual(3_100)
+    expect(gzippedPage(html)).toBeLessThanOrEqual(3_101)
   })
 
   it('gives `button.queueadd` a file id and nothing else to say', async () => {

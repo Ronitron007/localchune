@@ -33,8 +33,12 @@ const artist = track.display_artist ?? 'Unknown artist'
 {/* data-play-row and the artwork-as-play-link: TrackRow.astro's exact
     rework, for the same owner directive and by the same mechanism. The
     two rows converge rather than diverge — that was the whole point of
-    giving them one `a.play` contract in the first place. */}
-<li class="feedrow" data-play-row>
+    giving them one `a.play` contract in the first place.
+
+    data-track-row is what the ⋮ is scoped by since FORMATS.DELETE — see
+    TrackRow.astro's note for why "tap me to play" and "read me for the
+    sheet" stopped being the same attribute. */}
+<li class="feedrow" data-play-row data-track-row>
   <a
     class="play"
     href={`/track/${track.file_id}`}
