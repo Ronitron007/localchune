@@ -1878,15 +1878,14 @@ body.queueopen .uploadchip-slot {
    needing a second line of copy. */
 .gonename { color: var(--mid); text-decoration: line-through; }
 
-/* The track page's delete control (migration 33), last section on the page.
-   It draws NO rule of its own. Task 3.6 made every `.trackdetail section >
-   h2` a micro uppercase label over a --rule-sec, and `.trackdetail > * + *`
-   already spaces the sections — a border-top here would give this one block
-   two rules and read as a rendering fault rather than as emphasis. The
-   emphasis is the red .btn-danger, which no other section on the page has.
-   Written first against the pre-restyle page, where the extra rule WAS the
-   separator; kept as a note because the same instinct will return. */
-.dangerzone .deleteform { margin-top: var(--pad-2); }
+/* `.dangerzone` was migration 33's own section at the foot of the track
+   page, and FORMATS.DELETE deleted it: the control lives in each Formats
+   row now, because a single button under a list of five encodes cannot say
+   which encode it means. Its rule is gone with it rather than left behind
+   to describe nothing — see the .formatrow block for where the styling
+   went, and this file's own history for why that section drew no border of
+   its own (task 3.6 gives every `.trackdetail section > h2` a rule, so a
+   second one read as a rendering fault). */
 .tags { margin-left: 0.5em; }
 .tagchip {
   border: 1px solid var(--faint);
@@ -2474,6 +2473,22 @@ dd { margin: 0; overflow-wrap: anywhere; }
    rather than by borrowing a class that also means "hero". */
 .formatrow-do > a.play::before,
 .formatrow-do > a.play::after { content: none; }
+/* FORMATS.DELETE — the row's own delete, which is the NO-JS PATH and only
+   that. `.rowmenu` ships `hidden`, so without JavaScript there is no menu
+   to put a destructive action in, and a delete some members simply do not
+   have is not an acceptable answer. site.ts writes `html.has-rowmenu` the
+   moment the ⋮ is real, and this is what steps aside for it.
+
+   AT EVERY WIDTH, which is where this parts company with the pool table's
+   rule below (`.has-rowmenu .tracktable td.likes` and friends hide only
+   under 640px, because above it the sheet DUPLICATES the row's controls
+   and duplication is the cost of one affordance meaning one thing).
+   Duplication is the wrong trade for THIS control: the row is one of
+   several near-identical encodes, and a red button 8px from Play and Get
+   on a list like that is a mis-tap with no undo. Once the sheet can hold
+   it, the sheet holds it alone. */
+.has-rowmenu .formatrow .deleteform { display: none; }
+.formatrow-do > .deleteform > .btn-danger { min-height: var(--tap); }
 
 @media (min-width: 640px) {
   .formatrow {

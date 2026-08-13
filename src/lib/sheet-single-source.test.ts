@@ -261,4 +261,15 @@ describe('every row that opens the sheet carries what the sheet reads', () => {
     // exactly as it was.
     expect(read('scripts/site.ts')).toContain('row.dataset.sheetTitle ?? play.dataset.title')
   })
+
+  it('and only the surface that needs it uses it', () => {
+    // One surface, stated. If a second page starts overriding the sheet's
+    // heading, the sheet has begun to differ by page again — which is the
+    // divergence this whole file exists to prevent, arrived at through a
+    // data attribute instead of an `if`.
+    const offenders = astroFiles(SRC)
+      .filter((f) => readFileSync(f, 'utf8').includes('data-sheet-title'))
+      .map((f) => f.slice(SRC.length))
+    expect(offenders).toEqual(['pages/track/[id].astro'])
+  })
 })
