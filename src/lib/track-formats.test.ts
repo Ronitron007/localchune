@@ -5,9 +5,10 @@
 
 import { describe, expect, it } from 'vitest'
 import {
-  BITRATE_TITLE, formatBitrate, formatChannels, formatDownloadHref, formatName,
-  formatPlayHref, formatSampleFormat, inferredBitrateKbps, showFormats,
-  type TrackFormat,
+  BITRATE_TITLE, canDeleteFormat, DELETE_LABEL, formatBitrate, formatChannels,
+  formatDeleteAction, formatDeleteAriaLabel, formatDeleteConfirm, formatDownloadHref,
+  formatName, formatPlayHref, formatReturnFile, formatSampleFormat, formatSheetTitle,
+  inferredBitrateKbps, showFormats, type TrackFormat,
 } from './track-formats'
 
 const row = (over: Partial<TrackFormat> = {}): TrackFormat => ({
@@ -167,5 +168,141 @@ describe('the two hrefs a row owns', () => {
 
   it('download reuses the per-file route every other surface uses', () => {
     expect(formatDownloadHref('abc')).toBe('/api/track/abc/download')
+  })
+
+  it('delete reuses migration 33s route — no new endpoint', () => {
+    // The whole point of moving the control into the row: nothing about
+    // upload_delete's semantics is re-implemented, only re-aimed.
+    expect(formatDeleteAction('abc')).toBe('/api/track/abc/delete')
+  })
+})
+
+/**
+ * FORMATS.DELETE — the owner, 2026-08-13: "the delete option is something
+ * that lives on the formats section...you delete a particular version...
+ * and you are allowed to delete the one that you own, if you own any
+ * upload."
+ */
+describe('who may delete a row', () => {
+  it('the uploader may delete their own', () => {
+    expect(canDeleteFormat(row({ uploaded_by: 'u-1' }), 'u-1', false)).toBe(true)
+  })
+
+  it('a member may NOT delete someone elses', () => {
+    // The negative is the important one, and it is checked server-side:
+    // a row that fails this renders no form, so there is nothing to
+    // un-hide in devtools.
+    expect(canDeleteFormat(row({ uploaded_by: 'u-2' }), 'u-1', false)).toBe(false)
+  })
+
+  it('the platform owner may delete anyones — the RPCs own second account', () => {
+    expect(canDeleteFormat(row({ uploaded_by: 'u-2' }), 'u-1', true)).toBe(true)
+  })
+
+  it('a member with no id matches nothing', () => {
+    expect(canDeleteFormat(row({ uploaded_by: 'u-2' }), null, false)).toBe(false)
+    expect(canDeleteFormat(row({ uploaded_by: 'u-2' }), undefined, false)).toBe(false)
+  })
+})
+
+describe('the sheet title names the ENCODE, not the recording', () => {
+  it('carries the filename, which is what separates two byte-similar copies', () => {
+    // The owners live case: two MP3s of one recording, same tier, same
+    // ~321 kbps, same 25 MB, same 10:46. Only the filename differs.
+    expect(formatSheetTitle(row({ container: 'mp3', codec: 'mp3', original_filename: 'a.mp3' })))
+      .toBe('MP3 · a.mp3')
+    expect(formatSheetTitle(row({ container: 'mp3', codec: 'mp3', original_filename: 'a (1).mp3' })))
+      .toBe('MP3 · a (1).mp3')
+  })
+
+  it('falls back to the size rather than trailing off after the dot', () => {
+    // formatBytes counts binary megabytes — 30,000,000 B is 28.6 MiB. The
+    // point of routing through it is that this string and the row's own
+    // size cell can never round differently.
+    expect(formatSheetTitle(row({ original_filename: '  ', byte_size: 30_000_000 })))
+      .toBe('FLAC · 29 MB')
+  })
+
+  it('the delete controls accessible name is the same string, prefixed', () => {
+    const r = row({ container: 'mp3', codec: 'mp3', original_filename: 'a.mp3' })
+    expect(formatDeleteAriaLabel(r)).toBe(`${DELETE_LABEL} — MP3 · a.mp3`)
+  })
+})
+
+describe('the confirm names the encode', () => {
+  const mp3 = row({
+    container: 'mp3', codec: 'mp3', original_filename: 'Vida.mp3',
+    byte_size: 15_360_000, duration_ms: 384_000, display_title: 'Vida',
+  })
+
+  it('states what, how big, how fast and what it is called', () => {
+    const msg = formatDeleteConfirm(mp3, { mine: true, soleCopy: false })
+    expect(msg).toContain('Delete your MP3 copy of Vida?')
+    expect(msg).toContain('15 MB')
+    expect(msg).toContain('~320 kbps')
+    expect(msg).toContain('Vida.mp3')
+    expect(msg).toContain('This removes that file for everyone, permanently.')
+  })
+
+  it('says the other formats stay, when they do', () => {
+    expect(formatDeleteConfirm(mp3, { mine: true, soleCopy: false }))
+      .toContain('The other formats stay.')
+  })
+
+  it('says the recording goes, when this is the last copy', () => {
+    // A different consequence deserves a different sentence: the last file
+    // takes the recording off every surface, including other members
+    // crates. One confirm for both cases informs nobody.
+    const msg = formatDeleteConfirm(mp3, { mine: true, soleCopy: true })
+    expect(msg).toContain('It is the only copy left, so the recording goes with it.')
+    expect(msg).not.toContain('The other formats stay.')
+  })
+
+  it('does not call someone elses file "your"', () => {
+    const msg = formatDeleteConfirm(
+      { ...mp3, uploader_name: 'mate' }, { mine: false, soleCopy: false },
+    )
+    expect(msg).toContain("Delete mate's MP3 copy of Vida?")
+    expect(msg).not.toContain('your')
+  })
+
+  it('never claims a bitrate it cannot compute', () => {
+    // An unanalysed file has no duration, so it has no average bitrate.
+    // formatBitrate returns an em dash and the fact is dropped rather
+    // than rendered as "—" inside a sentence.
+    const msg = formatDeleteConfirm({ ...mp3, duration_ms: null }, { mine: true, soleCopy: false })
+    expect(msg).not.toContain('—')
+    expect(msg).toContain('15 MB, Vida.mp3.')
+  })
+})
+
+describe('where the member lands afterwards', () => {
+  const here = row({ file_id: 'f-here', is_current: true, is_face: true })
+  const other = row({ file_id: 'f-other', is_current: false, is_face: false })
+  const third = row({ file_id: 'f-third', is_current: false, is_face: false })
+
+  it('deleting a SIBLING returns to the page you were on', () => {
+    // The owners actual case. The page still exists; the row is simply
+    // gone and `preferred` has been re-elected by the RPC.
+    expect(formatReturnFile([here, other], other)).toBe('f-here')
+  })
+
+  it('…even when this page is not the preferred row', () => {
+    // The list is ordered preferred-first, so "the first survivor" is not
+    // the same answer as "the page you were on". is_current is.
+    expect(formatReturnFile([other, here, third], third)).toBe('f-here')
+  })
+
+  it('deleting THIS page goes to the best surviving encode', () => {
+    // /track/<this id> 404s the moment the RPC commits, so returning to it
+    // would answer a successful delete with an error page. The list is
+    // preferred-first, so the first survivor is the right landing.
+    expect(formatReturnFile([here, other, third], here)).toBe('f-other')
+  })
+
+  it('the sole copy has nowhere to return to', () => {
+    // Null is the routes signal to fall back to /uploads, which is the one
+    // surface that still shows the tombstone, labelled.
+    expect(formatReturnFile([here], here)).toBeNull()
   })
 })

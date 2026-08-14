@@ -7,6 +7,7 @@ import Shell from '../../layouts/Shell.astro'
 import Icon from '../../components/Icon.astro'
 import KeyChip from '../../components/KeyChip.astro'
 import QualityBadge from '../../components/QualityBadge.astro'
+import RowMenu from '../../components/RowMenu.astro'
 import { formatBytes, formatDuration } from '../../lib/format'
 import { artMediumUrl, formatBpm, LIKE_ICON } from '../../lib/track-format'
 import { artistHref } from '../../lib/pool-api'
@@ -18,8 +19,10 @@ import type { CrateCard } from '../../lib/org-api'
 import { NEW_CRATE_LABEL } from '../../lib/crate-picker'
 import { formatTagDate, sourceLine, type Provenance } from '../../lib/provenance'
 import {
-  BITRATE_TITLE, formatBitrate, formatChannels, formatDownloadHref, formatName,
-  formatPlayHref, formatSampleFormat, showFormats, type TrackFormat,
+  BITRATE_TITLE, canDeleteFormat, formatBitrate, formatChannels,
+  formatDeleteAction, formatDeleteAriaLabel, formatDeleteConfirm, formatDownloadHref,
+  formatName, formatPlayHref, formatReturnFile, formatSampleFormat, formatSheetTitle,
+  showFormats, type TrackFormat,
 } from '../../lib/track-formats'
 
 const { id } = Astro.params
@@ -69,9 +72,14 @@ const num = (v: number | null, digits = 1, unit = '') =>
 // pool-visible sees the chips — checked server-side, not hidden with CSS.
 const isUploader = Astro.locals.member?.user_id === t.uploaded_by
 // Migration 33: upload_delete() admits exactly two accounts — the uploader
-// and the platform owner. The page renders the delete control for the same
-// two, so the button and the RPC can never disagree about who may press it.
+// and the platform owner. FORMATS.DELETE moved the control off the page and
+// into each Formats row, so this is now asked PER ROW through
+// canDeleteFormat() — the page's own file is one of those rows.
 const isOwner = Astro.locals.member?.role === 'owner'
+const memberId = Astro.locals.member?.user_id ?? null
+// The sole-copy sentence in each row's confirm. One row means deleting it
+// takes the recording off every surface, including other members' crates.
+const soleCopy = formats.length === 1
 
 // Migration 16b: pool_get's own-uploader-any-state path now returns a row
 // for a failed/quarantined/rejected/abandoned file too (previously it never
@@ -379,9 +387,45 @@ const released = formatTagDate(prov.release_date) ?? prov.release_date
         ) : !showFormats(formats) ? (
           <p class="explain">No other encodes.</p>
         ) : (
+          <>
+          {/* The one sentence worth keeping from the danger zone this
+              section replaced, and the half of it the confirm does not
+              already say. Shown only to a member who can actually delete
+              something here — a note about a control you do not have is
+              noise. "Your contribution total does not change" is migration
+              33's real promise: the tombstone keeps file_claims,
+              credit_grants and track_stats, so `contributed` never falls. */}
+          {formats.some((f) => canDeleteFormat(f, memberId, isOwner)) && (
+            <p class="explain">
+              Deleting a format removes that file from the pool for everyone,
+              permanently. Your contribution total does not change.
+            </p>
+          )}
+          {/* EVERY ROW'S TWO NEW ATTRIBUTES, said once here rather than
+              inside the map. A bare block comment in there is a JS comment
+              and not a JSX one, so its text survives into the rendered
+              template — control-glyphs.test.ts read the kebab character in
+              it as prose the page paints, which is exactly the rule that
+              file enforces and exactly why it caught this.
+
+              data-track-row, and deliberately NOT data-play-row: see the
+              section header above and openRowSheet in site.ts. The two
+              were one attribute until this branch, and this row is exactly
+              the case that split them — it wants the menu and refuses
+              whole-row tap.
+
+              data-sheet-title is how the sheet learns to name the ENCODE.
+              Every row here is the same recording, so the sheet's usual
+              source (`a.play`'s data-title) labels all of them
+              identically — a heading that cannot tell you which of two
+              MP3s you opened is a bad place to put a permanent delete. */}
           <ul class="formatlist">
             {formats.map((f) => (
-              <li class="formatrow">
+              <li
+                class="formatrow"
+                data-track-row
+                data-sheet-title={formatSheetTitle(f)}
+              >
                 <div class="formatrow-id">
                   <span class="formatname">{formatName(f.container, f.codec)}</span>
                   <QualityBadge
@@ -455,10 +499,95 @@ const released = formatTagDate(prov.release_date) ?? prov.release_date
                     href={formatDownloadHref(f.file_id)}
                     aria-label={`Download the ${formatName(f.container, f.codec)} of ${f.display_title}`}
                   ><Icon name="download" size={16} /> Get</a>
+                  {/* ----------------------------------------------------
+                      FORMATS.DELETE — the owner, 2026-08-13: "the delete
+                      option is something that lives on the formats
+                      section...you delete a particular version...and you
+                      are allowed to delete the one that you own, if you
+                      own any upload."
+
+                      SERVER-RENDERED CONDITIONAL, and that is the whole
+                      security posture of the affordance. A row this member
+                      may not destroy renders no form: nothing to un-hide
+                      in devtools, nothing for a screen reader to announce
+                      and then refuse, and — because the sheet is built by
+                      READING the row — no entry in the ⋮ either. The
+                      boundary itself is still upload_delete()'s in-body
+                      check; this is what stops the app offering an action
+                      it knows will 403.
+
+                      NO STATE GATE HERE, unlike the page-level block this
+                      replaces. track_formats() returns `state = 'stored'`
+                      rows only (migration 38), which is exactly the state
+                      upload_delete() accepts, so every row in this list is
+                      deletable by construction rather than by a second
+                      check that could drift from the first.
+
+                      WHY THE ⋮ AND NOT A FOURTH RED BUTTON. This is a list
+                      of near-identical rows — the owner's own pool holds
+                      one recording with two MP3s of the same tier,
+                      bitrate, size and duration — so a permanent action
+                      sitting 8px from Play and Get is a mis-tap waiting to
+                      happen. The sheet gives it a 44px row, danger tier,
+                      last position, behind a deliberate menu tap. It is
+                      also where this app already keeps a destructive
+                      per-row action (/crate/[id]'s "Remove from crate").
+
+                      SO WHY RENDER THE BUTTON AT ALL. Because the ⋮ is
+                      `hidden` until site.ts unhides it, and a delete that
+                      exists only with JavaScript is a delete some members
+                      do not have. This form is the no-JS path;
+                      `html.has-rowmenu` hides it the moment the menu is
+                      real. Survive-list #10 read the right way round: the
+                      JS-only control hides the fallback, never the
+                      reverse.
+
+                      data-confirm drives the delegated confirm() in
+                      site.ts. An inline handler cannot serve here — it
+                      trips Cloudflare's API WAF and the deploy 403s with a
+                      challenge page. data-astro-reload is mandatory or
+                      ClientRouter re-sends the body as multipart, the
+                      route's urlencoded branch is missed, and the router
+                      navigates to a POST-only URL; src/lib/astro-forms
+                      .test.ts fails the build without it.
+                      ---------------------------------------------------- */}
+                  {canDeleteFormat(f, memberId, isOwner) && (
+                    <form
+                      method="post"
+                      action={formatDeleteAction(f.file_id)}
+                      class="deleteform"
+                      data-confirm={formatDeleteConfirm(f, {
+                        mine: f.uploaded_by === memberId,
+                        soleCopy,
+                      })}
+                      data-astro-reload
+                    >
+                      {/* Where the member lands afterwards, as a FILE ID
+                          the route turns into a path — never a URL, so
+                          this field cannot become an open redirect.
+                          Omitted entirely when there is no survivor: the
+                          route reads its absence as "/uploads", which is
+                          where the sole-copy case has to go. */}
+                      {formatReturnFile(formats, f) !== null && (
+                        <input type="hidden" name="return_file" value={formatReturnFile(formats, f)} />
+                      )}
+                      <button
+                        type="submit"
+                        class="btn-danger btn-icon"
+                        aria-label={formatDeleteAriaLabel(f)}
+                      ><Icon name="close" size={16} /></button>
+                    </form>
+                  )}
+                  {/* The shared ⋮ — one component, one class, one
+                      delegation. The sheet it opens offers Play, Add to
+                      queue, Download, Open track page and, on a row that
+                      rendered the form above, Delete this upload. */}
+                  <RowMenu title={formatSheetTitle(f)} />
                 </div>
               </li>
             ))}
           </ul>
+          </>
         )}
       </section>
     )}
@@ -630,55 +759,20 @@ const released = formatTagDate(prov.release_date) ?? prov.release_date
     </section>
 
     {/* ------------------------------------------------------------------
-        Migration 33. The uploader deletes their own upload.
+        THE PAGE-LEVEL DANGER ZONE IS GONE, and its job moved rather than
+        vanished. Migration 33 put a "Delete this upload" button at the
+        foot of this page because the page was about ONE file. Migration 38
+        made the page about a RECORDING with n encodes, and a single button
+        under a list of five rows cannot say which row it means — it always
+        meant the page's own file, which is not the one a member with two
+        copies wants to remove.
 
-        SERVER-RENDERED CONDITIONAL, never hidden with CSS — the same rule
-        the tag forms above follow. A member who is not the uploader gets
-        no markup at all, so there is nothing to un-hide in devtools and
-        nothing for a screen reader to read out and then refuse.
-
-        GATED ON 'stored' as well as on identity, because upload_delete()
-        refuses every other state (a pending upload is /api/upload/abort's
-        job, a failed one already holds no reachable bytes). Rendering the
-        button outside that state would be rendering a button whose only
-        possible outcome is a 409.
-
-        The owner sees it too — is_owner() is the one account other than
-        the uploader that upload_delete() admits — but with copy that does
-        not call someone else's file "your upload".
-
-        data-confirm drives the delegated confirm() in site.ts. An inline
-        handler attribute cannot serve here: it trips Cloudflare's API WAF
-        on deploy and the upload 403s with a challenge page (see
-        crate/[id].astro). With JS off the form submits unguarded — the
-        guard is a courtesy against a stray click, not the security
-        boundary. The boundary is upload_delete()'s in-body auth check.
-
-        data-astro-reload is mandatory: without it ClientRouter re-sends
-        the body as multipart, the route's urlencoded branch is missed and
-        the router navigates to the POST-only URL. src/lib/
-        astro-forms.test.ts fails the build if it is ever dropped.
+        Every line of it has a home now:
+          the button        -> each Formats row's ⋮, danger tier, plus a
+                               no-JS fallback in the row itself
+          "permanently"     -> the confirm, which also names the encode
+          "your contribution total does not change" -> the note under the
+                               Formats heading, shown to whoever can act
         ------------------------------------------------------------------ */}
-    {t.state === 'stored' && (isUploader || isOwner) && (
-      <section class="dangerzone">
-        <h2>{isUploader ? 'Your upload' : 'Owner controls'}</h2>
-        <p class="explain">
-          {isUploader
-            ? 'Deleting removes the audio file from the pool for everyone, permanently. Your contribution total does not change.'
-            : `This file was uploaded by ${t.uploader_name}. As the platform owner you can remove it.`}
-        </p>
-        <form
-          method="post"
-          action={`/api/track/${t.file_id}/delete`}
-          class="deleteform"
-          data-confirm={isUploader
-            ? `Delete your upload of ${t.display_title}? This removes the file for everyone, permanently.`
-            : `Delete ${t.uploader_name}'s upload of ${t.display_title}? This removes the file for everyone, permanently.`}
-          data-astro-reload
-        >
-          <button type="submit" class="btn-danger">Delete this upload</button>
-        </form>
-      </section>
-    )}
   </article>
 </Shell>

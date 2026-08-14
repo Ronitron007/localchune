@@ -91,6 +91,37 @@ describe('the ⋮ has exactly one source', () => {
     }
   })
 
+  it('a ⋮ always sits inside a row the sheet can read', () => {
+    /**
+     * FORMATS.DELETE's invariant, and the reason the scope attribute was
+     * split out of `data-play-row`. `openRowSheet` resolves the row with
+     * `btn.closest('[data-track-row]')` and returns silently when it finds
+     * nothing — so a ⋮ rendered outside such an element is not a broken
+     * build, it is a button that does nothing, on whichever surface
+     * nobody checked. That is the same failure shape as the two-navs
+     * incident this file exists for, so it gets the same treatment: state
+     * the rule, scan for it.
+     */
+    const offenders = astroFiles(SRC)
+      .filter((f) => f.slice(SRC.length) !== ROW_MENU)
+      .filter((f) => readFileSync(f, 'utf8').includes('<RowMenu'))
+      .filter((f) => !readFileSync(f, 'utf8').includes('data-track-row'))
+      .map((f) => f.slice(SRC.length))
+    expect(offenders, 'a ⋮ needs a [data-track-row] ancestor to read').toEqual([])
+  })
+
+  it('the two row ideas are named separately, and both still exist', () => {
+    // data-play-row  = a bare tap anywhere in here plays this file
+    // data-track-row = this IS one file's row; the ⋮ reads it
+    // Collapsing them again would force /track/[id]'s Formats rows to
+    // accept whole-row tap in order to have a menu — a behaviour that
+    // list rejected in writing, because it offers play, download AND a
+    // permanent delete as equal choices.
+    const site = read('scripts/site.ts')
+    expect(site).toContain("closest?.('[data-play-row]')")
+    expect(site).toContain("closest<HTMLElement>('[data-track-row]')")
+  })
+
   it('no module builds a ⋮ at runtime any more', () => {
     // The search overlay was the one place that had to. POOL.1 deleted it,
     // so the strongest available assertion is that nothing recreated it.
@@ -187,5 +218,58 @@ describe('every row that opens the sheet carries what the sheet reads', () => {
     // requestSubmit, never submit(): submit() fires no submit event, so
     // the delegated confirm() guarding this POST would never run.
     expect(site).not.toContain('removeForm?.submit()')
+  })
+
+  it('the format row adds the SECOND contextual entry, the same way', () => {
+    /**
+     * FORMATS.DELETE. `form.deleteform` is rendered only by /track/[id]'s
+     * Formats list, and only on a row whose file this member may destroy —
+     * migration 33's rule (the uploader, plus the platform owner),
+     * answered by the SERVER. So the sheet asks the row whether it has
+     * one, and learns nothing about formats, uploads or ownership.
+     */
+    const site = read('scripts/site.ts')
+    expect(site).toContain('form.deleteform')
+    expect(site).toContain('deleteForm?.requestSubmit()')
+    // The guard on a permanent delete lives on the SUBMIT event
+    // (`form[data-confirm]`). submit() fires no submit event, so it would
+    // destroy the file with no prompt and skip data-astro-reload too.
+    expect(site).not.toContain('deleteForm?.submit()')
+    // No second implementation: the sheet never calls upload_delete or
+    // builds the URL itself. It presses the form the server rendered.
+    expect(site).not.toContain('upload_delete')
+    expect(site).not.toContain('/delete')
+  })
+
+  it('openRowSheet still knows nothing about which page it is on', () => {
+    // Repeated at this scope because FORMATS.DELETE added a third surface
+    // to the sheet. The moment a page check appears here, the sheet on
+    // /track diverges from the sheet on /pool and nothing fails.
+    const site = read('scripts/site.ts')
+    const fn = site.slice(site.indexOf('function openRowSheet'))
+    const body = fn.slice(0, fn.indexOf('\n}\n'))
+    for (const smell of ['formatrow', 'is_face', 'uploaded_by', 'location.pathname']) {
+      expect(body, `openRowSheet must not know about ${smell}`).not.toContain(smell)
+    }
+  })
+
+  it('the row may name itself, and the fallback is the title it always had', () => {
+    // Every Formats row is one encode of the same recording, so
+    // `data-title` labels all of them identically — a sheet heading that
+    // cannot tell you which of two MP3s you opened is a bad place to put
+    // a permanent delete. The `??` is what keeps every other surface
+    // exactly as it was.
+    expect(read('scripts/site.ts')).toContain('row.dataset.sheetTitle ?? play.dataset.title')
+  })
+
+  it('and only the surface that needs it uses it', () => {
+    // One surface, stated. If a second page starts overriding the sheet's
+    // heading, the sheet has begun to differ by page again — which is the
+    // divergence this whole file exists to prevent, arrived at through a
+    // data attribute instead of an `if`.
+    const offenders = astroFiles(SRC)
+      .filter((f) => readFileSync(f, 'utf8').includes('data-sheet-title'))
+      .map((f) => f.slice(SRC.length))
+    expect(offenders).toEqual(['pages/track/[id].astro'])
   })
 })

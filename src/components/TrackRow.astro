@@ -40,10 +40,19 @@ const added = new Date(track.created_at).toISOString().slice(0, 10)
     whole-row tap plays, matching the queue drawer's grammar." site.ts
     resolves a tap anywhere in here to the row's own `a.play`, and lets
     every inner control (♥, +Q, ⋮, the two title links, download, the
-    crate picker) win its own tap. See playLinkFromTap in site.ts. */}
+    crate picker) win its own tap. See playLinkFromTap in site.ts.
+
+    data-track-row is the OTHER idea, split out at FORMATS.DELETE: "this
+    element is one file's row, and the ⋮ inside it is answered by reading
+    it". They were one attribute only because every row so far wanted
+    both. /track/[id]'s Formats rows want the menu and refuse whole-row
+    tap — three equal choices in one row, one of them permanent — so the
+    two are named separately now. This row keeps both and behaves exactly
+    as it did. See openRowSheet in site.ts. */}
 <tr
   class="trackrow"
   data-play-row
+  data-track-row
   draggable={reorderable ? 'true' : undefined}
   data-file-id={reorderable ? track.file_id : undefined}
 >

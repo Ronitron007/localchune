@@ -30,6 +30,10 @@ import {
 import { createPlayMeter } from '../lib/play-meter'
 import { artFallback, artMediumUrl, artThumbUrl, LIKE_ICON, likeActionLabel, trackHref } from '../lib/track-format'
 import { PLAYER_MEMORY_KEY, isStale, makeEntry, parseEntry, serializeEntry } from '../lib/player-memory'
+// The sheet's delete row and the row's own fallback button say the same
+// words because they read the same constant. Two spellings of one action
+// on one row is how a member learns that they are two actions.
+import { DELETE_LABEL } from '../lib/track-formats'
 import { artistHref, poolPartialHref } from '../lib/pool-api'
 import { fetchCandidates } from '../lib/queue-candidates'
 import {
@@ -3482,8 +3486,29 @@ function openCratePicker(opts: {
   })
 }
 
+/**
+ * `[data-track-row]`, NOT `[data-play-row]`, AND THE TWO ARE DIFFERENT
+ * IDEAS that had been sharing one attribute because until now every row
+ * happened to want both.
+ *
+ *   data-play-row   a bare tap anywhere in here plays this file
+ *   data-track-row  this element IS one file's row; the ⋮ inside it can
+ *                   be answered by reading it
+ *
+ * FORMATS.DELETE forced them apart. /track/[id]'s Formats list deliberately
+ * refuses whole-row tap — its rows offer play AND download AND now delete
+ * as equal choices, so a stray tap must do none of them — but it very much
+ * wants the ⋮, because a destructive per-row action belongs in the sheet
+ * and not as a fourth red button on a list of near-identical rows. Under
+ * the old selector "has a ⋮" was spelled "tap me to play", and a Formats
+ * row could only have the menu by accepting a behaviour it had already
+ * rejected in writing.
+ *
+ * The pool row and the feed row carry BOTH attributes and behave exactly
+ * as they did.
+ */
 function openRowSheet(btn: HTMLElement): void {
-  const row = btn.closest<HTMLElement>('[data-play-row]')
+  const row = btn.closest<HTMLElement>('[data-track-row]')
   if (row === null) return
   const play = row.querySelector<HTMLAnchorElement>('a.play[data-track-id]')
   const fileId = play?.dataset.trackId
@@ -3503,9 +3528,30 @@ function openRowSheet(btn: HTMLElement): void {
    * is, and there is no `if (page === 'crate')` anywhere.
    */
   const removeForm = row.querySelector<HTMLFormElement>('form.removeform')
+  /**
+   * THE SECOND CONTEXTUAL ENTRY, by exactly the same mechanism as the
+   * first. `form.deleteform` is rendered only by /track/[id]'s Formats
+   * list, and only on a row `canDeleteFormat()` said yes to — which is
+   * migration 33's own rule (the uploader, plus the platform owner),
+   * answered by the server. Asking the row whether it has one is the same
+   * question as "may this member destroy this file", already decided.
+   *
+   * The sheet still knows nothing about formats, uploads or ownership,
+   * and there is no `if (page === 'track')` anywhere.
+   */
+  const deleteForm = row.querySelector<HTMLFormElement>('form.deleteform')
 
   openActionSheet({
-    title: play.dataset.title ?? 'Track',
+    /**
+     * The row may NAME ITSELF, and on the Formats list it must. Every row
+     * there is one encode of the same recording, so `data-title` — the
+     * recording — labels all of them identically, and a sheet whose
+     * heading cannot tell you which of two MP3s you opened is a bad place
+     * to put a permanent delete. `data-sheet-title` carries the encode
+     * (format and filename); every other surface omits it and keeps the
+     * title it always had.
+     */
+    title: row.dataset.sheetTitle ?? play.dataset.title ?? 'Track',
     returnFocusTo: btn,
     rows: [
       { id: 'play', label: 'Play', icon: 'play' },
@@ -3520,6 +3566,14 @@ function openRowSheet(btn: HTMLElement): void {
       // `danger` only — `isLast` is derived by normalizeRows(), not given.
       removeForm !== null && {
         id: 'remove', label: 'Remove from crate', icon: 'close' as const, danger: true,
+      },
+      // Last, so normalizeRows() gives it the bottom of the sheet: the
+      // furthest row from the thumb that opened the menu, which is where
+      // an irreversible action belongs. The two danger rows never appear
+      // together — one is rendered by /crate/[id], the other by
+      // /track/[id] — but the order is stated rather than assumed.
+      deleteForm !== null && {
+        id: 'delete', label: DELETE_LABEL, icon: 'close' as const, danger: true,
       },
       ...ROW_META.map(([cls, label]) => {
         const value = cellText(row, cls)
@@ -3551,6 +3605,11 @@ function openRowSheet(btn: HTMLElement): void {
       // submit event, so the delegated confirm() that guards this form
       // would never run and the POST would go unguarded.
       if (id === 'remove') removeForm?.requestSubmit()
+      // Same call, and the reason is stronger here: this form's
+      // `data-confirm` is the only thing between a mis-tap and a permanent
+      // delete, and it lives on the SUBMIT event. submit() would skip it
+      // AND skip ClientRouter's data-astro-reload opt-out with it.
+      if (id === 'delete') deleteForm?.requestSubmit()
     },
   })
 }

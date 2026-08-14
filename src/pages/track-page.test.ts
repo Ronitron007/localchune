@@ -161,14 +161,8 @@ const formats = [
   },
 ]
 
-const locals = {
-  member: {
-    user_id: 'user-1',
-    username: 'rohan',
-    role: 'owner',
-    access_expires_at: '2036-01-01T00:00:00Z',
-    email: 'owner@local.test',
-  },
+const localsFor = (member: Record<string, unknown>): App.Locals => ({
+  member,
   supabase: {
     rpc: (name: string) =>
       Promise.resolve(
@@ -183,19 +177,58 @@ const locals = {
                 : { data: [{ id: 'c-1', name: 'friday night', is_mine: true }], error: null },
       ),
   },
-} as unknown as App.Locals
+} as unknown as App.Locals)
+
+/** The platform owner, who also happens to be the FLAC's uploader. */
+const locals = localsFor({
+  user_id: 'user-1',
+  username: 'rohan',
+  role: 'owner',
+  access_expires_at: '2036-01-01T00:00:00Z',
+  email: 'owner@local.test',
+})
+
+/** FORMATS.DELETE needs a SECOND render to prove a negative. This member
+ *  uploaded the FLAC and nothing else, and is not the platform owner — so
+ *  exactly one of the two rows may be deleted, which is the shape the
+ *  owner asked for: "you are allowed to delete the one that you own". */
+const localsPlainMember = localsFor({
+  user_id: 'user-1',
+  username: 'rohan',
+  role: 'member',
+  access_expires_at: '2036-01-01T00:00:00Z',
+  email: 'member@local.test',
+})
+
+/** …and a THIRD, who uploaded neither. Nothing on this page may be
+ *  deleted by them, and nothing about deleting may be rendered. */
+const localsBystander = localsFor({
+  user_id: 'user-9',
+  username: 'vince',
+  role: 'member',
+  access_expires_at: '2036-01-01T00:00:00Z',
+  email: 'vince@local.test',
+})
 
 let html = ''
+let htmlMember = ''
+let htmlBystander = ''
 
-beforeAll(async () => {
+async function renderAs(locals: App.Locals): Promise<string> {
   const container = await AstroContainer.create({
     renderers: await loadRenderers([getContainerRenderer()]),
   })
-  html = await container.renderToString(Page, {
+  return container.renderToString(Page, {
     params: { id: FILE_ID },
     locals,
     request: new Request(`http://localhost/track/${FILE_ID}`),
   })
+}
+
+beforeAll(async () => {
+  html = await renderAs(locals)
+  htmlMember = await renderAs(localsPlainMember)
+  htmlBystander = await renderAs(localsBystander)
 })
 
 /** The markup between a container's opening tag and its closing tag. */
@@ -527,5 +560,169 @@ describe('formats — every encode of the recording, each one playable', () => {
     expect(s).toContain('<svg')
     expect(s).not.toContain('▶')
     expect(s).not.toContain('↓')
+  })
+})
+
+/**
+ * FORMATS.DELETE — the owner, 2026-08-13, verbatim: "the delete option is
+ * something that lives on the formats section...you delete a particular
+ * version...and you are allowed to delete the one that you own, if you own
+ * any upload."
+ *
+ * What this file CAN prove is the whole authorisation surface, because the
+ * conditional is server-side: a row this member may not destroy renders no
+ * form, so the negative is a string that is absent from the HTML rather
+ * than an element hidden by CSS.
+ *
+ * What it CANNOT prove is that the ⋮ opens a sheet with Delete in it, or
+ * that pressing it removes exactly that file. Those are site.ts plus a real
+ * POST, so the acceptance for them is the browser pass in
+ * .superpowers/sdd/formats-delete-shots/.
+ */
+describe('formats — delete lives on the row, and only on rows you own', () => {
+  /** One row's markup, addressed by the file it names. */
+  const rowFor = (source: string, fileId: string): string => {
+    const rows = source.split('<li class="formatrow"')
+    const hit = rows.find((r) => r.includes(`data-track-id="${fileId}"`))
+    expect(hit, `no format row for ${fileId}`).toBeDefined()
+    return hit as string
+  }
+  const formatsOf = (source: string): string => {
+    const start = source.indexOf('<section class="formats">')
+    expect(start, 'formats section not rendered').toBeGreaterThan(-1)
+    return source.slice(start, source.indexOf('</section>', start))
+  }
+
+  it('a member gets the form on THEIR row and on no other', () => {
+    // The whole directive in one assertion. user-1 uploaded the FLAC;
+    // user-2 uploaded the MP3; this member is not the platform owner.
+    const s = formatsOf(htmlMember)
+    expect(rowFor(s, FLAC_ID)).toContain('class="deleteform"')
+    expect(rowFor(s, MP3_ID)).not.toContain('class="deleteform"')
+  })
+
+  it('a bystander gets no delete markup at all', () => {
+    // Not one form, and not the explanatory note either: a line about a
+    // control you do not have is noise.
+    const s = formatsOf(htmlBystander)
+    expect(s).not.toContain('deleteform')
+    expect(s).not.toContain('Your contribution total does not change')
+  })
+
+  it('the platform owner gets it on both — the RPCs second account', () => {
+    // upload_delete() admits the uploader OR is_owner(). The page renders
+    // for exactly those two, so the control and the RPC cannot disagree.
+    const s = formatsOf(html)
+    expect(rowFor(s, FLAC_ID)).toContain('class="deleteform"')
+    expect(rowFor(s, MP3_ID)).toContain('class="deleteform"')
+  })
+
+  it('each form posts to migration 33s route, for ITS OWN file', () => {
+    // No new endpoint and no new RPC: the same upload_delete() the
+    // page-level button called, aimed at a row instead of at a page.
+    const s = formatsOf(html)
+    expect(rowFor(s, FLAC_ID)).toContain(`action="/api/track/${FLAC_ID}/delete"`)
+    expect(rowFor(s, MP3_ID)).toContain(`action="/api/track/${MP3_ID}/delete"`)
+  })
+
+  it('the confirm names the ENCODE, not the recording', () => {
+    // Both rows are "A Very Long Title". A confirm that said only the
+    // title would name neither of them, and the action is permanent.
+    const mp3 = rowFor(formatsOf(html), MP3_ID)
+    expect(mp3).toContain('MP3 copy of')
+    expect(mp3).toContain('~320 kbps')
+    expect(mp3).toContain('mp3.mp3')
+    expect(mp3).toContain('This removes that file for everyone, permanently.')
+    // Two encodes exist, so this one is not the last copy.
+    expect(mp3).toContain('The other formats stay.')
+  })
+
+  it('it does not call someone elses file "your"', () => {
+    // The platform owner is looking at mate's MP3. The apostrophe is
+    // NOT entity-escaped — it sits inside a double-quoted attribute — so
+    // this is the literal string a member reads in the dialog.
+    expect(rowFor(formatsOf(html), MP3_ID)).toContain("Delete mate's MP3 copy")
+    expect(rowFor(formatsOf(html), MP3_ID)).not.toContain('your MP3 copy')
+  })
+
+  it('deleting a SIBLING returns to the page you were on', () => {
+    // The owner's actual case. The MP3 row carries the FLAC — this page —
+    // so the delete lands back here with the row gone.
+    expect(rowFor(formatsOf(html), MP3_ID))
+      .toContain(`name="return_file" value="${FLAC_ID}"`)
+  })
+
+  it('deleting THIS page goes to the surviving encode', () => {
+    // /track/<FLAC> 404s the instant the RPC commits, so returning to it
+    // would answer a successful delete with an error page.
+    expect(rowFor(formatsOf(html), FLAC_ID))
+      .toContain(`name="return_file" value="${MP3_ID}"`)
+  })
+
+  it('every delete form carries data-astro-reload', () => {
+    // Without it ClientRouter re-sends the body as multipart, the route's
+    // urlencoded branch is missed, and the router NAVIGATES to a POST-only
+    // URL — a 404 with the delete already committed. Enforced repo-wide by
+    // astro-forms.test.ts; pinned here because this is the form where "it
+    // looks broken but it actually happened" is unacceptable.
+    const forms = formatsOf(html).match(/<form[^>]*class="deleteform"[^>]*>/g) ?? []
+    expect(forms.length).toBe(2)
+    for (const f of forms) expect(f, f).toContain('data-astro-reload')
+  })
+
+  it('the row opens the SHARED ⋮, and refuses whole-row tap', () => {
+    // data-track-row is what openRowSheet scopes on; data-play-row would
+    // make a stray tap play the row, and this row offers play, download
+    // AND a permanent delete as equal choices.
+    const s = formatsOf(html)
+    expect((s.match(/data-track-row/g) ?? []).length).toBe(2)
+    expect(s).not.toContain('data-play-row')
+    expect((s.match(/class="rowmenu"/g) ?? []).length).toBe(2)
+  })
+
+  it('each row NAMES ITSELF for the sheet, with the filename in it', () => {
+    // Every row here is the same recording, so the sheet's usual title
+    // source labels both identically. The filename is what still differs
+    // between two byte-similar copies.
+    const s = formatsOf(html)
+    expect(s).toContain('data-sheet-title="FLAC · flac.flac"')
+    expect(s).toContain('data-sheet-title="MP3 · mp3.mp3"')
+  })
+
+  it('the ⋮ ships hidden, so the no-JS fallback is the row button', () => {
+    // A sheet is client state with no server fallback. Without JS the
+    // menu never appears, which is exactly why the row renders a real
+    // form: `html.has-rowmenu` hides it only once the menu is real.
+    const s = formatsOf(html)
+    const menus = s.match(/<button[^>]*class="rowmenu"[^>]*>/g) ?? []
+    expect(menus.length).toBe(2)
+    for (const m of menus) expect(m, m).toContain('hidden')
+    expect(s).toContain('<button type="submit" class="btn-danger btn-icon"')
+  })
+
+  it('states the promise the confirm does not — and only to whoever can act', () => {
+    expect(formatsOf(html)).toContain('Your contribution total does not change')
+  })
+})
+
+describe('the page-level danger zone is gone', () => {
+  it('no .dangerzone section survives', () => {
+    // Its job moved into the rows. A single button under a list of five
+    // encodes cannot say which encode it means — it always meant the
+    // page's own file, which is not the copy a member wants to remove.
+    for (const source of [html, htmlMember, htmlBystander]) {
+      expect(source).not.toContain('class="dangerzone"')
+      expect(source).not.toContain('Delete this upload<')
+      expect(source).not.toContain('Owner controls')
+    }
+  })
+
+  it('there is exactly ONE delete form per deletable row and no extra', () => {
+    // The page's own file appears in the Formats list as `is_current`, so
+    // removing the page-level control took nothing away: the FLAC is still
+    // deletable, from its own row.
+    expect((html.match(/class="deleteform"/g) ?? []).length).toBe(2)
+    expect((htmlMember.match(/class="deleteform"/g) ?? []).length).toBe(1)
+    expect((htmlBystander.match(/class="deleteform"/g) ?? []).length).toBe(0)
   })
 })

@@ -64,6 +64,11 @@ export const POST: APIRoute = async ({ params, request, locals, redirect }) => {
   const contentType = request.headers.get('content-type') ?? ''
   const isForm = contentType.includes('application/x-www-form-urlencoded')
 
+  // …and read the body in the same breath, for the same reason: after the
+  // RPC there is nothing left to abort, so anything that can go wrong with
+  // the request must go wrong first.
+  const returnFile = isForm ? await readReturnFile(request) : null
+
   // Step 2 — the RPC does the authorisation (uploader or is_owner()), the
   // state check, the tombstone, the preferred-file re-election and the
   // track fold, in one transaction under the same advisory lock a merge
@@ -88,14 +93,58 @@ export const POST: APIRoute = async ({ params, request, locals, redirect }) => {
 
   // Step 4 — answer.
   if (isForm) {
-    // /uploads, NOT back to the referer. The referer is the track page,
-    // and /track/<id> now 404s for everyone including the person who just
-    // pressed the button — pool_get excludes the tombstone unconditionally.
-    // /uploads is the one surface that deliberately still shows the row,
-    // labelled "deleted", so the member lands on proof that the thing they
-    // asked for actually happened instead of on an error page.
+    // FORMATS.DELETE — the control moved into the Formats list, so the
+    // question "where does the member land" got a second answer.
+    //
+    // The row that carried the button knows which page it was on
+    // (`return_file`, computed by formatReturnFile()) and hands back a
+    // FILE ID rather than a URL, so this field can never be an open
+    // redirect: the path is built here, from a value that has to be a
+    // uuid and has to be a DIFFERENT file from the one just destroyed.
+    //
+    //   - a SIBLING was deleted: the page still exists, so the member goes
+    //     straight back to it with that row gone and `preferred` re-elected.
+    //     That is the owner's actual case — two copies, delete one, stay.
+    //   - the page's OWN file was deleted: this is the recording's best
+    //     surviving encode, so the recording is still reachable.
+    //
+    // `track_survives` is the RPC's own verdict and it is the gate: if it
+    // says no, no /track/<anything> of this recording can render, and a
+    // redirect there would answer a successful delete with a 404.
+    const survives = outcome.track_survives === true
+    if (survives && returnFile !== null && returnFile !== id) {
+      return redirect(`/track/${returnFile}`, 303)
+    }
+    // /uploads, NOT back to the referer, and unchanged from migration 33.
+    // The referer is the track page, and /track/<id> now 404s for everyone
+    // including the person who just pressed the button — pool_get excludes
+    // the tombstone unconditionally. /uploads is the one surface that
+    // deliberately still shows the row, labelled "deleted", so the member
+    // lands on proof that the thing they asked for actually happened
+    // instead of on an error page. It is also where the sole-copy case
+    // has to land: the recording itself is gone.
     return redirect('/uploads', 303)
   }
 
   return Response.json(outcome, { headers: { 'cache-control': 'private, no-store' } })
+}
+
+/**
+ * The one field this route reads out of the form, validated to a uuid
+ * before it is trusted for anything.
+ *
+ * A malformed body is not an error worth failing on: the delete itself is
+ * keyed off the PATH, so the worst a broken `return_file` can cost is a
+ * landing on /uploads instead of on the track page. Answering 400 here
+ * would refuse a delete for a reason that has nothing to do with the
+ * delete.
+ */
+async function readReturnFile(request: Request): Promise<string | null> {
+  try {
+    const form = await request.formData()
+    const v = form.get('return_file')
+    return typeof v === 'string' && isUuid(v) ? v : null
+  } catch {
+    return null
+  }
 }

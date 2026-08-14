@@ -20,6 +20,10 @@
  * module sees is the row order it renders.
  */
 
+// The size string comes from the one module that owns it, so a confirm
+// dialog and the row it names can never round 25.1 MB two ways.
+import { formatBytes } from './format'
+
 /** One row of `track_formats(uuid)`, migration 38. A strict subset of
  *  pool_get's vocabulary plus the four technical columns pool_tracks does
  *  not carry (codec, sample_rate, bit_depth, channels) — and no raw_tags
@@ -189,4 +193,145 @@ export function formatPlayHref(fileId: string): string {
 /** Per-row download reuses the route every other surface uses. */
 export function formatDownloadHref(fileId: string): string {
   return `/api/track/${fileId}/download`
+}
+
+/** Per-row delete reuses migration 33's route, unchanged. Nothing new is
+ *  implemented for a Formats row: the same `upload_delete(file_id)` the
+ *  page-level button called is the same call this row makes. */
+export function formatDeleteAction(fileId: string): string {
+  return `/api/track/${fileId}/delete`
+}
+
+/**
+ * WHO MAY DELETE THIS ROW.
+ *
+ * `upload_delete()` (migration 33) admits exactly two accounts: the file's
+ * own uploader, and the platform owner. This is that rule, restated where
+ * the markup is decided, so the control and the RPC can never disagree
+ * about who may press it.
+ *
+ * It is a SERVER-SIDE conditional and the caller must use it as one. A row
+ * the member may not delete renders no form at all — there is nothing to
+ * un-hide in devtools, nothing for a screen reader to read out and then
+ * refuse, and no sheet entry, because the sheet is built by reading the
+ * row (see openRowSheet).
+ *
+ * A null member id can never match a uuid, so a signed-out request (which
+ * middleware already refuses) falls through to the owner test alone.
+ */
+export function canDeleteFormat(
+  row: Pick<TrackFormat, 'uploaded_by'>,
+  memberId: string | null | undefined,
+  isPlatformOwner: boolean,
+): boolean {
+  if (isPlatformOwner) return true
+  return memberId !== null && memberId !== undefined && memberId === row.uploaded_by
+}
+
+/**
+ * THE NAME OF ONE ENCODE, for the sheet's heading and the ⋮'s accessible
+ * name.
+ *
+ * The FILENAME is in it, and that is the whole reason this function exists
+ * rather than the row borrowing `display_title`. Every row in this list is
+ * the same recording, so the title identifies none of them; the owner's
+ * own pool holds a recording with TWO MP3s of near-identical size, tier and
+ * duration, where even "MP3 · 25 MB" reads the same twice. The original
+ * filename is the one field that still differs, and it is the field a
+ * member can match against their own disk.
+ *
+ * Falls back to the size when a file somehow carries no filename, because
+ * a heading that reads "MP3 · " is worse than an approximate one.
+ */
+export function formatSheetTitle(
+  row: Pick<TrackFormat, 'container' | 'codec' | 'original_filename' | 'byte_size'>,
+): string {
+  const name = formatName(row.container, row.codec)
+  const file = (row.original_filename ?? '').trim()
+  return `${name} · ${file === '' ? formatBytes(row.byte_size) : file}`
+}
+
+/**
+ * THE CONFIRM NAMES THE ENCODE, NEVER THE RECORDING.
+ *
+ * "Delete your upload of Blue Monday?" was true of the page-level button,
+ * which acted on the one file the page was about. It is a lie on a list
+ * where five rows are all Blue Monday — a member reading it cannot tell
+ * which of the five is about to go, and the answer is permanent.
+ *
+ * So the sentence carries the four facts that separate one row from
+ * another: what it is, how big it is, roughly what bitrate, and what it is
+ * called. The last one is what disambiguates two byte-similar copies.
+ *
+ * THE SOLE-COPY CASE GETS ITS OWN SENTENCE. Deleting the last remaining
+ * file of a recording removes the recording from every surface, including
+ * other members' crates. That is a different consequence from "one of
+ * three encodes goes", and a confirm that reads identically for both is a
+ * confirm that has stopped informing anybody.
+ *
+ * The platform owner acting on someone else's file gets copy that does not
+ * call it "your" — the same distinction migration 33's page-level button
+ * already drew.
+ */
+export function formatDeleteConfirm(
+  row: Pick<TrackFormat,
+    'container' | 'codec' | 'original_filename' | 'byte_size' | 'duration_ms'
+    | 'display_title' | 'uploader_name'>,
+  opts: { mine: boolean; soleCopy: boolean },
+): string {
+  const what = formatName(row.container, row.codec)
+  const whose = opts.mine ? 'your' : `${row.uploader_name}'s`
+  const facts = [
+    formatBytes(row.byte_size),
+    formatBitrate(row.byte_size, row.duration_ms),
+    (row.original_filename ?? '').trim(),
+  ].filter((s) => s !== '' && s !== '—').join(', ')
+  const tail = opts.soleCopy
+    ? 'It is the only copy left, so the recording goes with it.'
+    : 'The other formats stay.'
+  return `Delete ${whose} ${what} copy of ${row.display_title}? ${facts}. `
+    + `This removes that file for everyone, permanently. ${tail}`
+}
+
+/** The accessible name of the row's own delete control, and of the sheet
+ *  entry that replaces it. Same words in both places, from one function. */
+export const DELETE_LABEL = 'Delete this upload'
+
+export function formatDeleteAriaLabel(
+  row: Pick<TrackFormat, 'container' | 'codec' | 'original_filename' | 'byte_size'>,
+): string {
+  return `${DELETE_LABEL} — ${formatSheetTitle(row)}`
+}
+
+/**
+ * WHERE THE MEMBER LANDS AFTER THIS ROW IS DELETED.
+ *
+ * Returns a FILE ID, never a URL — the route builds `/track/<id>` from it,
+ * so a hidden field on this form can never become an open redirect.
+ *
+ * Two cases, and they are not the same:
+ *
+ *   - deleting a SIBLING row: the page's own file is untouched, so the
+ *     member goes back to the page they were on and the row is simply
+ *     gone. That is the answer to "I deleted one of my two copies", which
+ *     is the case the owner actually has. `is_current` is the row the RPC
+ *     itself marked as this page's file — not a re-derivation of it.
+ *   - deleting the row that IS this page: `/track/<that id>` 404s the
+ *     moment the RPC commits (pool_get excludes the tombstone for
+ *     everyone, including the person who just pressed the button). The
+ *     next-best page is the recording's best surviving encode, which is
+ *     the first row of this very list that is not the one going away —
+ *     the list is already ordered preferred-first by migration 38, and
+ *     nothing re-sorts it.
+ *
+ * Null when there is no survivor at all. The route reads null as "send
+ * them to /uploads", which is where migration 33's route has always sent
+ * them and the one surface that still shows the tombstone, labelled.
+ */
+export function formatReturnFile(
+  rows: readonly TrackFormat[], row: Pick<TrackFormat, 'file_id'>,
+): string | null {
+  const current = rows.find((r) => r.is_current)
+  if (current !== undefined && current.file_id !== row.file_id) return current.file_id
+  return rows.find((r) => r.file_id !== row.file_id)?.file_id ?? null
 }
